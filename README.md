@@ -1,2 +1,7 @@
-# Wiki-Connect
-Local multi-game Fandom wiki browser with a terminal-inspired UI. Search and read articles, add any Fandom wiki, proxy images safely, and switch between 23 default/game themes — including animated Nebula, Matrix rain, Synthwave, and more. Python + aiohttp + vanilla JS. No build step, no telemetry.
+# WIKI.CONNECT
+
+A local, desktop-style browser for Fandom game wikis, built with Python, aiohttp, and vanilla JavaScript.
+
+Search and read articles from multiple game wikis, add any Fandom wiki by subdomain, and browse with a clean terminal-inspired interface. Images are proxied safely around hotlink blocking, article HTML is sanitized, and the UI includes 23 default/game themes — several with animated canvas effects like drifting stars, rising bubbles, glowing embers, and Matrix-style digital rain.
+
+No build step. No telemetry. Just run it locally and browse.
