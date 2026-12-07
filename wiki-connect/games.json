@@ -1,0 +1,26 @@
+[
+  {
+    "id": "starfield",
+    "name": "Starfield",
+    "wiki": "starfield.fandom.com",
+    "accent": "#c9a227"
+  },
+  {
+    "id": "warframe",
+    "name": "Warframe",
+    "wiki": "warframe.fandom.com",
+    "accent": "#16a085"
+  },
+  {
+    "id": "baldursgate3",
+    "name": "Baldur's Gate 3",
+    "wiki": "baldursgate.fandom.com",
+    "accent": "#d4af37"
+  },
+  {
+    "id": "barotrauma",
+    "name": "Barotrauma",
+    "wiki": "barotrauma.fandom.com",
+    "accent": "#0e7490"
+  }
+]

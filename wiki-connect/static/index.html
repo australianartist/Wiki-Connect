@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>WIKI.CONNECT // multi-game wiki browser</title>
+<meta name="theme-color" id="theme-color" content="#0a0a0a" />
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+<script>
+  // Apply the saved theme before first paint to avoid a flash of the default theme.
+  (function () {
+    try {
+      var theme = localStorage.getItem("wikiconnect_theme");
+      if (theme) document.documentElement.setAttribute("data-theme", theme);
+    } catch (e) {}
+  })();
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css?v=23" />
+</head>
+<body>
+  <div class="scanlines" aria-hidden="true"></div>
+  <div class="theme-fx" aria-hidden="true">
+    <canvas id="theme-fx-canvas" class="theme-fx-canvas"></canvas>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <canvas id="logo-canvas" width="160" height="32" aria-label="WIKI.CONNECT"></canvas>
+    </div>
+    <nav class="games" id="game-tabs" aria-label="Games"></nav>
+    <div class="topbar-actions">
+      <div class="theme-wrap">
+        <button id="theme-btn" class="chrome-btn theme-btn" aria-haspopup="true" aria-expanded="false" title="Change theme">
+          <span class="theme-chip" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="theme-btn-label">THEME</span>
+        </button>
+        <div id="theme-pop" class="theme-pop hidden" role="menu" aria-label="Theme picker">
+          <div class="theme-pop-head">
+            <span><span class="dot"></span> THEME</span>
+            <span class="theme-pop-hint">saved locally</span>
+          </div>
+          <div class="theme-search-wrap">
+            <span class="prompt" aria-hidden="true">&gt;</span>
+            <input id="theme-search" type="text" autocomplete="off" spellcheck="false" placeholder="search themes..." aria-label="Search themes" />
+          </div>
+          <div id="theme-list" class="theme-list"></div>
+        </div>
+      </div>
+      <button id="add-game-btn" class="add-btn" title="Add a game">+ ADD</button>
+      <div class="search-wrap">
+        <span class="prompt">&gt;</span>
+        <input id="search" type="text" autocomplete="off" spellcheck="false" placeholder="search wiki..." aria-label="Search wiki" />
+        <span class="cursor" aria-hidden="true">_</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <div class="panel-head">
+        <span class="dot"></span> RESULTS
+        <span class="count" id="result-count">0</span>
+      </div>
+      <ul id="results" class="results"></ul>
+      <button type="button" class="panel-head panel-head-btn" id="recent-head" aria-expanded="true" aria-controls="recent">
+        <span class="dot"></span> RECENT
+        <span class="panel-toggle" id="recent-toggle-icon" aria-hidden="true">[-]</span>
+      </button>
+      <ul id="recent" class="results recent-list"></ul>
+      <div class="status" id="status" role="status" aria-live="polite">ready.</div>
+    </aside>
+
+    <section class="content" id="content">
+      <article id="article" class="article">
+        <div class="empty-state">
+          <canvas id="empty-canvas" width="240" height="120"></canvas>
+          <p class="empty-text">SELECT A GAME. TYPE A QUERY. PRESS ENTER.</p>
+        </div>
+      </article>
+    </section>
+
+    <aside class="ads">
+      <div class="panel-head">
+        <span class="dot"></span> ADS
+      </div>
+      <div class="ads-body">
+        <div class="ad-slot">
+          <span class="ad-label">AD</span>
+          <p class="ad-text">your ad here</p>
+        </div>
+        <div class="ad-slot ad-tall">
+          <span class="ad-label">AD</span>
+          <p class="ad-text">support the project</p>
+        </div>
+        <div class="ad-slot">
+          <span class="ad-label">AD</span>
+          <p class="ad-text">play more games</p>
+        </div>
+      </div>
+    </aside>
+
+  </main>
+
+  <div id="add-modal" class="modal hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
+      <div class="modal-head">
+        <span id="add-modal-title">ADD GAME</span>
+        <button id="add-modal-close" class="modal-close" aria-label="Close">x</button>
+      </div>
+      <div class="modal-body">
+        <input id="add-search" type="text" placeholder="search games..." autocomplete="off" spellcheck="false" />
+        <div id="add-suggestions" class="add-suggestions"></div>
+        <div class="add-divider">— or add by wiki subdomain —</div>
+        <input id="add-subdomain" type="text" placeholder="e.g. minecraft" autocomplete="off" spellcheck="false" />
+        <input id="add-name" type="text" placeholder="display name (optional)" autocomplete="off" spellcheck="false" />
+        <button id="add-submit" class="add-submit">ADD GAME</button>
+        <p id="add-status" class="add-status" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+  </div>
+
+  <footer class="foot">
+    <span>WIKI.CONNECT v0.2</span>
+    <span class="sep">//</span>
+    <span>data: fandom mediawiki api</span>
+    <span class="sep">//</span>
+    <span>no telemetry. no tracking.</span>
+  </footer>
+
+  <script src="/static/pixel.js?v=23"></script>
+  <script src="/static/app.js?v=23"></script>
+</body>
+</html>
