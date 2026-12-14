@@ -22,5 +22,11 @@
     "name": "Barotrauma",
     "wiki": "barotrauma.fandom.com",
     "accent": "#0e7490"
+  },
+  {
+    "id": "terraria",
+    "name": "Terraria",
+    "wiki": "terraria.fandom.com",
+    "accent": "#30d158"
   }
 ]

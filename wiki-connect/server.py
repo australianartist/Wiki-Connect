@@ -1,13 +1,22 @@
 import asyncio
 import atexit
 import json
+import logging
 import os
 import re
+import shutil
+import socket
+import sys
+import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from urllib.parse import urlsplit
 
 from aiohttp import web
+
+log = logging.getLogger("wiki-connect")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GAMES_FILE = os.path.join(BASE_DIR, "games.json")
@@ -29,13 +38,16 @@ SUBDOMAIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 HOST_RE = re.compile(r"^[a-z0-9.-]+$")
 
 # Fandom's image CDN rejects requests without a browser-like UA *and* a referer.
-# Keep the proxy locked to Fandom hosts so it can never be used as an open SSRF relay.
-IMAGE_HOST_SUFFIXES = (
-    ".wikia.nocookie.net",
-    ".fandom.com",
-    ".wikia.com",
-    ".nocookie.net",
-)
+# Keep the proxy locked to the known Fandom image CDNs so it cannot be used as
+# an open SSRF relay or proxy for arbitrary third-party images.
+IMAGE_HOSTS = {
+    "static.wikia.nocookie.net",
+    "vignette.wikia.nocookie.net",
+    "images.wikia.com",
+    "static.wikia.com",
+}
+ALLOWED_HOSTS = {"127.0.0.1:8765", "localhost:8765"}
+ALLOWED_ORIGINS = {"http://127.0.0.1:8765", "http://localhost:8765"}
 
 ACCENT_PALETTE = [
     "#ff3b30", "#ff9f0a", "#ffd60a", "#32d74b", "#64d2ff",
@@ -45,6 +57,7 @@ ACCENT_PALETTE = [
 CURATED_GAMES = [
     {"id": "minecraft", "name": "Minecraft", "wiki": "minecraft.fandom.com", "accent": "#3b873b"},
     {"id": "barotrauma", "name": "Barotrauma", "wiki": "barotrauma.fandom.com", "accent": "#0e7490"},
+    {"id": "terraria", "name": "Terraria", "wiki": "terraria.fandom.com", "accent": "#30d158"},
     {"id": "elderscrolls", "name": "The Elder Scrolls", "wiki": "elderscrolls.fandom.com", "accent": "#8b6f47"},
     {"id": "fallout", "name": "Fallout", "wiki": "fallout.fandom.com", "accent": "#7cfc00"},
     {"id": "witcher", "name": "The Witcher", "wiki": "witcher.fandom.com", "accent": "#c9a227"},
@@ -132,17 +145,32 @@ def accent_for(name):
     return ACCENT_PALETTE[total % len(ACCENT_PALETTE)]
 
 
+def search_key(text):
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+CURATED_BY_WIKI = {g["wiki"]: g for g in CURATED_GAMES}
+
+
 def normalize_game_entry(entry):
     if not isinstance(entry, dict):
         return None
-    gid = str(entry.get("id") or "").strip()
-    wiki = normalize_wiki(entry.get("wiki"))
-    if not gid or not wiki:
+    raw_id = entry.get("id")
+    if not isinstance(raw_id, str):
         return None
-    name = str(entry.get("name") or gid).strip() or gid
+    gid = raw_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", gid):
+        return None
+    wiki = normalize_wiki(entry.get("wiki"))
+    if not wiki:
+        return None
+    raw_name = entry.get("name")
+    name = raw_name.strip() if isinstance(raw_name, str) else ""
+    if not name or name.lower() == "none":
+        name = gid
     return {
         "id": gid,
-        "name": name,
+        "name": name[:80],
         "wiki": wiki,
         "accent": clean_accent(entry.get("accent")) or accent_for(name),
     }
@@ -151,7 +179,7 @@ def normalize_game_entry(entry):
 def load_games():
     if os.path.exists(GAMES_FILE):
         try:
-            with open(GAMES_FILE, "r", encoding="utf-8") as f:
+            with open(GAMES_FILE, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
         except Exception:
             data = None
@@ -162,12 +190,18 @@ def load_games():
             seen_wikis = set()
             for item in data:
                 game = normalize_game_entry(item)
-                if not game or game["id"] in seen_ids or game["wiki"] in seen_wikis:
+                if not game or game["id"].lower() in seen_ids or game["wiki"] in seen_wikis:
                     continue
-                seen_ids.add(game["id"])
+                seen_ids.add(game["id"].lower())
                 seen_wikis.add(game["wiki"])
                 games.append(game)
             return games
+        # Keep a copy of a broken file and do not overwrite it with defaults.
+        try:
+            shutil.copy2(GAMES_FILE, GAMES_FILE + ".bak")
+        except Exception:
+            pass
+        return [dict(g) for g in DEFAULT_GAMES]
     games = [dict(g) for g in DEFAULT_GAMES]
     save_games(games)
     return games
@@ -175,21 +209,56 @@ def load_games():
 
 def save_games(games):
     """Write atomically so a crash cannot leave a half-written games.json."""
-    tmp = GAMES_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(games, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, GAMES_FILE)
+    fd, tmp = tempfile.mkstemp(prefix="games.", suffix=".tmp", dir=BASE_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(games, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(5):
+            try:
+                os.replace(tmp, GAMES_FILE)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
-def fetch_json(url):
-    req = urllib.request.Request(url, headers={
-        "User-Agent": BROWSER_UA,
-        "Accept": API_ACCEPT,
-        "Accept-Language": "en-US,en;q=0.9",
-    })
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.loads(r.read().decode("utf-8"))
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject redirects to hosts/schemes outside the allowed set before following them."""
+
+    def __init__(self, validator):
+        super().__init__()
+        self.validator = validator
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if not self.validator(target):
+            raise ValueError("upstream redirected to a disallowed URL")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def is_allowed_wiki_url(url):
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or parsed.username or parsed.password:
+        return False
+    try:
+        if parsed.port not in (None, 443):
+            return False
+    except ValueError:
+        return False
+    return bool(normalize_wiki(parsed.hostname or ""))
 
 
 def is_allowed_image_url(url):
@@ -197,32 +266,61 @@ def is_allowed_image_url(url):
         parsed = urlsplit(url)
     except ValueError:
         return False
-    if parsed.scheme not in ("http", "https"):
+    if parsed.scheme != "https":
         return False
     if parsed.username or parsed.password:
         return False
     try:
-        if parsed.port not in (None, 80, 443):
+        if parsed.port not in (None, 443):
             return False
     except ValueError:
         return False
-    host = (parsed.hostname or "").lower()
-    if not host:
-        return False
-    return any(host == suffix[1:] or host.endswith(suffix) for suffix in IMAGE_HOST_SUFFIXES)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return host in IMAGE_HOSTS
+
+
+API_OPENER = urllib.request.build_opener(SafeRedirectHandler(is_allowed_wiki_url))
+IMAGE_OPENER = urllib.request.build_opener(SafeRedirectHandler(is_allowed_image_url))
+IMAGE_SEMAPHORE = asyncio.Semaphore(8)
+
+
+def fetch_json_with_url(url):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": BROWSER_UA,
+        "Accept": API_ACCEPT,
+        "Accept-Language": "en-US,en;q=0.9",
+    })
+    with API_OPENER.open(req, timeout=20) as r:
+        final_url = r.geturl()
+        if not is_allowed_wiki_url(final_url):
+            raise ValueError("upstream redirected to a disallowed host")
+        return json.loads(r.read().decode("utf-8-sig")), final_url
+
+
+def fetch_json(url):
+    data, _ = fetch_json_with_url(url)
+    return data
 
 
 def fetch_bytes(url):
+    if not is_allowed_image_url(url):
+        raise ValueError("image host not allowed")
     req = urllib.request.Request(url, headers={
         "User-Agent": BROWSER_UA,
         "Accept": IMAGE_ACCEPT,
         "Accept-Language": "en-US,en;q=0.9",
         "Referer": IMAGE_REFERER,
     })
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with IMAGE_OPENER.open(req, timeout=30) as r:
         final_url = r.geturl()
         if not is_allowed_image_url(final_url):
             raise ValueError("upstream redirected to a disallowed host")
+        try:
+            length = int(r.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length > MAX_IMAGE_BYTES:
+            raise ValueError("image is too large to proxy")
         data = r.read(MAX_IMAGE_BYTES + 1)
         ctype = r.headers.get("Content-Type", "application/octet-stream")
     if len(data) > MAX_IMAGE_BYTES:
@@ -232,10 +330,26 @@ def fetch_bytes(url):
 
 def _cleanup_pid():
     try:
-        if os.path.exists(PID_FILE):
+        if not os.path.exists(PID_FILE):
+            return
+        with open(PID_FILE, "r", encoding="utf-8") as f:
+            owner = f.read().strip()
+        # Only remove the PID file if this process owns it.
+        if owner == str(os.getpid()):
             os.remove(PID_FILE)
     except Exception:
         pass
+
+
+def port_is_available(host, port):
+    """Return False when something is already accepting connections on host:port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.35)
+        try:
+            sock.connect((host, port))
+            return False
+        except OSError:
+            return True
 
 
 GAMES = load_games()
@@ -254,22 +368,34 @@ async def api_game_search(request):
 
     results = []
     seen = set()
+    q_key = search_key(q)
     for g in CURATED_GAMES:
         haystack = (g["name"] + " " + g["id"] + " " + g["wiki"]).lower()
-        if q in haystack:
+        if q in haystack or (q_key and q_key in search_key(haystack)):
             results.append(g)
             seen.add(g["wiki"])
 
     # Allow typing a subdomain, a full host, or pasting a wiki URL.
-    candidate_wiki = normalize_wiki(q)
+    candidate_wiki = normalize_wiki(q) if len(q) >= 2 else ""
     if candidate_wiki and candidate_wiki not in seen:
-        sub = candidate_wiki.split(".")[0]
-        results.append({
-            "id": sub,
-            "name": sub.replace("-", " ").title(),
-            "wiki": candidate_wiki,
-            "accent": accent_for(sub),
-        })
+        curated = CURATED_BY_WIKI.get(candidate_wiki)
+        if curated:
+            results.append(curated)
+            seen.add(candidate_wiki)
+        else:
+            sub = candidate_wiki.split(".")[0]
+            existing_ids = {g["id"] for g in CURATED_GAMES} | {g["id"] for g in GAMES}
+            cid = sub
+            i = 2
+            while cid in existing_ids:
+                cid = f"{sub}{i}"
+                i += 1
+            results.append({
+                "id": cid,
+                "name": sub.replace("-", " ").title(),
+                "wiki": candidate_wiki,
+                "accent": accent_for(sub),
+            })
     return web.json_response({"results": results})
 
 
@@ -279,25 +405,34 @@ async def api_verify_wiki(request):
         return web.json_response({"valid": False, "error": "not a fandom wiki"}, status=400)
     url = f"https://{wiki}/api.php?action=query&meta=siteinfo&format=json"
     try:
-        data = await asyncio.to_thread(fetch_json, url)
+        data, final_url = await asyncio.to_thread(fetch_json_with_url, url)
     except Exception as e:
         return web.json_response({"valid": False, "error": str(e)})
-    site = data.get("query", {}).get("general", {})
+    if not isinstance(data, dict):
+        return web.json_response({"valid": False, "error": "unexpected wiki response"})
+    query = data.get("query")
+    site = query.get("general", {}) if isinstance(query, dict) else {}
     if not site:
         return web.json_response({"valid": False, "error": "not a valid fandom wiki"})
-    name = site.get("sitename") or wiki.split(".")[0]
-    already = any(g["wiki"] == wiki for g in GAMES)
+    canonical = normalize_wiki(urlsplit(final_url).hostname or "") or wiki
+    site_name = site.get("sitename")
+    name = site_name.strip() if isinstance(site_name, str) and site_name.strip() else canonical.split(".")[0]
+    already = any(g["wiki"] == canonical for g in GAMES)
     return web.json_response({
         "valid": True,
         "name": name,
-        "wiki": wiki,
+        "wiki": canonical,
         "already_added": already,
     })
 
 
 async def api_add_game(request):
+    if request.content_type != "application/json":
+        return web.json_response({"error": "Content-Type must be application/json"}, status=415)
     try:
         body = await request.json()
+    except web.HTTPException:
+        raise
     except Exception:
         return web.json_response({"error": "invalid json"}, status=400)
     if not isinstance(body, dict):
@@ -316,18 +451,33 @@ async def api_add_game(request):
 
     url = f"https://{wiki}/api.php?action=query&meta=siteinfo&format=json"
     try:
-        data = await asyncio.to_thread(fetch_json, url)
+        data, final_url = await asyncio.to_thread(fetch_json_with_url, url)
     except Exception as e:
         return web.json_response({"error": f"wiki not reachable: {e}"}, status=400)
-    site = data.get("query", {}).get("general", {})
+    if not isinstance(data, dict):
+        return web.json_response({"error": "unexpected wiki response"}, status=400)
+    query = data.get("query")
+    site = query.get("general", {}) if isinstance(query, dict) else {}
     if not site:
         return web.json_response({"error": "not a valid fandom wiki"}, status=400)
+    wiki = normalize_wiki(urlsplit(final_url).hostname or "") or wiki
 
-    name = str(body.get("name") or "").strip()[:80]
+    # Re-check after the network round-trip in case another add request finished
+    # first, or the requested host redirected to a wiki that is already added.
+    existing = next((g for g in GAMES if g["wiki"] == wiki), None)
+    if existing:
+        return web.json_response(
+            {"error": f"{existing['name']} is already in the list", "game": existing},
+            status=409,
+        )
+
+    raw_name = body.get("name")
+    name = raw_name.strip()[:80] if isinstance(raw_name, str) else ""
     if not name:
-        name = site.get("sitename") or wiki.split(".")[0].replace("-", " ").title()
+        site_name = site.get("sitename")
+        name = site_name.strip()[:80] if isinstance(site_name, str) and site_name.strip() else wiki.split(".")[0].replace("-", " ").title()
 
-    base_id = re.sub(r"[^a-z0-9]+", "", name.lower())[:20] or wiki.split(".")[0][:20] or "game"
+    base_id = re.sub(r"[^a-z0-9]+", "", name.lower())[:20] or re.sub(r"[^a-z0-9]+", "", wiki.split(".")[0].lower())[:20] or "game"
     existing_ids = {g["id"] for g in GAMES}
     gid = base_id
     i = 2
@@ -342,7 +492,11 @@ async def api_add_game(request):
         "accent": clean_accent(body.get("accent")) or accent_for(name),
     }
     GAMES.append(game)
-    save_games(GAMES)
+    try:
+        save_games(GAMES)
+    except Exception:
+        GAMES.pop()
+        raise
     return web.json_response(game)
 
 
@@ -350,10 +504,11 @@ async def api_delete_game(request):
     global GAMES
     gid = request.match_info.get("id")
     before = len(GAMES)
-    GAMES = [g for g in GAMES if g["id"] != gid]
-    if len(GAMES) == before:
+    new_games = [g for g in GAMES if g["id"] != gid]
+    if len(new_games) == before:
         return web.json_response({"error": "not found"}, status=404)
-    save_games(GAMES)
+    save_games(new_games)
+    GAMES = new_games
     return web.json_response({"removed": True})
 
 
@@ -374,8 +529,20 @@ async def api_search(request):
         data = await asyncio.to_thread(fetch_json, url)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=502)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "unexpected wiki response"}, status=502)
+    if "error" in data:
+        err = data["error"]
+        msg = err.get("info", "wiki search failed") if isinstance(err, dict) else str(err)
+        return web.json_response({"error": msg}, status=502)
     results = []
-    for item in data.get("query", {}).get("search", []):
+    query_data = data.get("query")
+    search_items = query_data.get("search", []) if isinstance(query_data, dict) else []
+    if not isinstance(search_items, list):
+        search_items = []
+    for item in search_items:
+        if not isinstance(item, dict):
+            continue
         results.append({
             "title": item.get("title"),
             "pageid": item.get("pageid"),
@@ -402,10 +569,22 @@ async def api_page(request):
         data = await asyncio.to_thread(fetch_json, url)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=502)
+    if not isinstance(data, dict):
+        return web.json_response({"error": "unexpected wiki response"}, status=502)
     if "error" in data:
-        return web.json_response({"error": data["error"].get("info", "not found")}, status=404)
+        err = data["error"]
+        if isinstance(err, dict):
+            msg = err.get("info", "not found")
+            code = str(err.get("code") or "")
+        else:
+            msg = str(err)
+            code = ""
+        status = 404 if code in ("missingtitle", "nosuchpageid", "invalidtitle", "") else 502
+        return web.json_response({"error": msg}, status=status)
     parse = data.get("parse", {})
-    html = parse.get("text", {}).get("*", "")
+    if not isinstance(parse, dict):
+        parse = {}
+    html = parse.get("text", {}).get("*", "") if isinstance(parse.get("text"), dict) else ""
     display = parse.get("displaytitle", parse.get("title", title))
     return web.json_response({
         "game": game,
@@ -424,7 +603,11 @@ async def api_img(request):
     if not is_allowed_image_url(url):
         return web.json_response({"error": "host not allowed"}, status=403)
     try:
-        data, ctype = await asyncio.to_thread(fetch_bytes, url)
+        async with IMAGE_SEMAPHORE:
+            data, ctype = await asyncio.wait_for(asyncio.to_thread(fetch_bytes, url), timeout=40)
+    except urllib.error.HTTPError as e:
+        status = 404 if e.code == 404 else 502
+        return web.json_response({"error": f"upstream HTTP {e.code}"}, status=status)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=502)
     mime = ctype.split(";")[0].strip().lower()
@@ -451,24 +634,51 @@ async def index(request):
 
 
 @web.middleware
+async def security(request, handler):
+    """Reject DNS-rebinding Host headers and cross-site state-changing requests."""
+    host = ""
+    try:
+        host = request.host.lower()
+    except Exception:
+        pass
+    if host not in ALLOWED_HOSTS:
+        return web.json_response({"error": "invalid host"}, status=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("Origin")
+        if origin and origin.rstrip("/") not in ALLOWED_ORIGINS:
+            return web.json_response({"error": "invalid origin"}, status=403)
+    return await handler(request)
+
+
+@web.middleware
 async def no_cache(request, handler):
     try:
         resp = await handler(request)
     except web.HTTPException:
         raise
-    except Exception as e:
-        return web.json_response({"error": str(e)}, status=500)
+    except Exception:
+        log.exception("Unhandled error on %s", request.path)
+        return web.json_response({"error": "internal server error"}, status=500)
     if not request.path.startswith("/api/img"):
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     return resp
 
 
 def main():
+    host, port = "127.0.0.1", 8765
+    if not port_is_available(host, port):
+        print(
+            f"WIKI.CONNECT: port {port} is already in use. "
+            "Close the other process using it and try again.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     with open(PID_FILE, "w") as f:
         f.write(str(os.getpid()))
     atexit.register(_cleanup_pid)
 
-    app = web.Application(middlewares=[no_cache])
+    app = web.Application(middlewares=[security, no_cache])
     app.router.add_get("/", index)
     app.router.add_get("/favicon.ico", favicon)
     app.router.add_get("/api/games", api_games)
@@ -481,7 +691,7 @@ def main():
     app.router.add_get("/api/img", api_img)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     try:
-        web.run_app(app, host="127.0.0.1", port=8765)
+        web.run_app(app, host=host, port=port)
     finally:
         _cleanup_pid()
 
