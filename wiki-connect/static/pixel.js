@@ -10,6 +10,8 @@
 
   function drawSprite(canvas, grid, palette, scale) {
     scale = scale || PIXEL;
+    if (!grid || !grid.length) return;
+    palette = palette || {};
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, canvas.width, canvas.height);

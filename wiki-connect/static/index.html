@@ -18,7 +18,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css?v=23" />
+<link rel="stylesheet" href="/static/style.css?v=26" />
 </head>
 <body>
   <div class="scanlines" aria-hidden="true"></div>
@@ -28,7 +28,7 @@
 
   <header class="topbar">
     <div class="brand">
-      <canvas id="logo-canvas" width="160" height="32" aria-label="WIKI.CONNECT"></canvas>
+      <canvas id="logo-canvas" width="160" height="32" role="img" aria-label="WIKI.CONNECT"></canvas>
     </div>
     <nav class="games" id="game-tabs" aria-label="Games"></nav>
     <div class="topbar-actions">
@@ -37,7 +37,7 @@
           <span class="theme-chip" aria-hidden="true"><i></i><i></i><i></i></span>
           <span class="theme-btn-label">THEME</span>
         </button>
-        <div id="theme-pop" class="theme-pop hidden" role="menu" aria-label="Theme picker">
+        <div id="theme-pop" class="theme-pop hidden" role="dialog" aria-label="Theme picker">
           <div class="theme-pop-head">
             <span><span class="dot"></span> THEME</span>
             <span class="theme-pop-hint">saved locally</span>
@@ -51,7 +51,7 @@
       </div>
       <button id="add-game-btn" class="add-btn" title="Add a game">+ ADD</button>
       <div class="search-wrap">
-        <span class="prompt">&gt;</span>
+        <span class="prompt" aria-hidden="true">&gt;</span>
         <input id="search" type="text" autocomplete="off" spellcheck="false" placeholder="search wiki..." aria-label="Search wiki" />
         <span class="cursor" aria-hidden="true">_</span>
       </div>
@@ -76,7 +76,7 @@
     <section class="content" id="content">
       <article id="article" class="article">
         <div class="empty-state">
-          <canvas id="empty-canvas" width="240" height="120"></canvas>
+          <canvas id="empty-canvas" width="240" height="120" aria-hidden="true"></canvas>
           <p class="empty-text">SELECT A GAME. TYPE A QUERY. PRESS ENTER.</p>
         </div>
       </article>
@@ -111,11 +111,11 @@
         <button id="add-modal-close" class="modal-close" aria-label="Close">x</button>
       </div>
       <div class="modal-body">
-        <input id="add-search" type="text" placeholder="search games..." autocomplete="off" spellcheck="false" />
+        <input id="add-search" type="text" placeholder="search games..." autocomplete="off" spellcheck="false" aria-label="Search games" />
         <div id="add-suggestions" class="add-suggestions"></div>
         <div class="add-divider">— or add by wiki subdomain —</div>
-        <input id="add-subdomain" type="text" placeholder="e.g. minecraft" autocomplete="off" spellcheck="false" />
-        <input id="add-name" type="text" placeholder="display name (optional)" autocomplete="off" spellcheck="false" />
+        <input id="add-subdomain" type="text" placeholder="e.g. minecraft" autocomplete="off" spellcheck="false" aria-label="Wiki subdomain" />
+        <input id="add-name" type="text" placeholder="display name (optional)" autocomplete="off" spellcheck="false" aria-label="Display name (optional)" />
         <button id="add-submit" class="add-submit">ADD GAME</button>
         <p id="add-status" class="add-status" role="status" aria-live="polite"></p>
       </div>
@@ -130,7 +130,7 @@
     <span>no telemetry. no tracking.</span>
   </footer>
 
-  <script src="/static/pixel.js?v=23"></script>
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/pixel.js?v=26"></script>
+  <script src="/static/app.js?v=26"></script>
 </body>
 </html>
